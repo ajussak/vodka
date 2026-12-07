@@ -5517,6 +5517,8 @@ class NormalBlock : public MemoryBlock
 {
 public:
     BlockMetadata* m_pMetadata;
+    // larp: GetTickCount64() when the block last became empty (`larp_d3d12ma_keep_empty_ms`).
+    UINT64 m_LarpEmptySince = 0;
 
     NormalBlock(
         AllocatorPimpl* allocator,
@@ -8712,14 +8714,19 @@ HRESULT BlockVector::Allocate(
     return hr;
 }
 
-// larp: when set, a heap that becomes empty is kept for later textures instead of being given
-// back to the device (shim.cpp `larp_d3d12ma_keep_empty`).
-extern "C" int larp_d3d12ma_keep_empty_blocks;
-int larp_d3d12ma_keep_empty_blocks = 0;
+// larp: when not 0, a heap that becomes empty is kept for later textures for this many
+// milliseconds before it goes back to the device (shim.cpp `larp_d3d12ma_keep_empty`).
+extern "C" UINT64 larp_d3d12ma_keep_empty_ms;
+UINT64 larp_d3d12ma_keep_empty_ms = 0;
+// At most this many expired heaps go back per Free, to bound the time under the lock's tail.
+static const size_t LARP_EXPIRED_PER_FREE = 4;
 
 void BlockVector::Free(Allocation* hAllocation)
 {
     NormalBlock* pBlockToDelete = NULL;
+    NormalBlock* larpExpired[LARP_EXPIRED_PER_FREE] = {};
+    size_t larpExpiredCount = 0;
+    const UINT64 larpKeepMs = larp_d3d12ma_keep_empty_ms;
 
     bool budgetExceeded = false;
     if (IsHeapTypeStandard(m_HeapProps.Type))
@@ -8743,7 +8750,7 @@ void BlockVector::Free(Allocation* hAllocation)
         if (pBlock->m_pMetadata->IsEmpty())
         {
             // Already has empty Allocation. We don't want to have two, so delete this one.
-            if (!larp_d3d12ma_keep_empty_blocks && (m_HasEmptyBlock || budgetExceeded) &&
+            if (!larpKeepMs && (m_HasEmptyBlock || budgetExceeded) &&
                 blockCount > m_MinBlockCount)
             {
                 pBlockToDelete = pBlock;
@@ -8753,11 +8760,12 @@ void BlockVector::Free(Allocation* hAllocation)
             else
             {
                 m_HasEmptyBlock = true;
+                pBlock->m_LarpEmptySince = GetTickCount64();
             }
         }
         // pBlock didn't become empty, but we have another empty block - find and free that one.
         // (This is optional, heuristics.)
-        else if (!larp_d3d12ma_keep_empty_blocks && m_HasEmptyBlock && blockCount > m_MinBlockCount)
+        else if (!larpKeepMs && m_HasEmptyBlock && blockCount > m_MinBlockCount)
         {
             NormalBlock* pLastBlock = m_Blocks.back();
             if (pLastBlock->m_pMetadata->IsEmpty())
@@ -8766,6 +8774,28 @@ void BlockVector::Free(Allocation* hAllocation)
                 m_Blocks.pop_back();
                 m_HasEmptyBlock = false;
             }
+        }
+
+        // larp: heaps empty for longer than the delay go back to the device; the others stay.
+        if (larpKeepMs)
+        {
+            const UINT64 now = GetTickCount64();
+            bool anyEmpty = false;
+            for (size_t i = m_Blocks.size(); i-- > 0;)
+            {
+                NormalBlock* const pEmpty = m_Blocks[i];
+                if (!pEmpty->m_pMetadata->IsEmpty())
+                    continue;
+                if (larpExpiredCount < LARP_EXPIRED_PER_FREE && m_Blocks.size() > m_MinBlockCount &&
+                    now - pEmpty->m_LarpEmptySince >= larpKeepMs)
+                {
+                    larpExpired[larpExpiredCount++] = pEmpty;
+                    Remove(pEmpty);
+                }
+                else
+                    anyEmpty = true;
+            }
+            m_HasEmptyBlock = anyEmpty;
         }
 
         IncrementallySortBlocks();
@@ -8777,6 +8807,8 @@ void BlockVector::Free(Allocation* hAllocation)
     {
         D3D12MA_DELETE(m_hAllocator->GetAllocs(), pBlockToDelete);
     }
+    for (size_t i = 0; i < larpExpiredCount; ++i)
+        D3D12MA_DELETE(m_hAllocator->GetAllocs(), larpExpired[i]);
 }
 
 HRESULT BlockVector::CreateResource(

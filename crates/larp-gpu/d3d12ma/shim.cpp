@@ -447,11 +447,11 @@ extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, cons
 
 // The bytes of the allocator's heaps of the card's own memory, and those of them in pieces taken (the
 // allocator's own counts; no pass over its heaps).
-extern "C" int larp_d3d12ma_keep_empty_blocks;
+extern "C" UINT64 larp_d3d12ma_keep_empty_ms;
 
-// Whether heaps that become empty stay for later textures (test of #1365: a texture read after
-// its heap went back to the device).
-extern "C" void larp_d3d12ma_keep_empty(int keep) { larp_d3d12ma_keep_empty_blocks = keep; }
+// How long a heap that becomes empty stays for later textures before it goes back to the device,
+// in milliseconds; 0, at once (D3D12MA's own heuristics). `texheap::keep_empty_heaps` has why.
+extern "C" void larp_d3d12ma_keep_empty(UINT64 ms) { larp_d3d12ma_keep_empty_ms = ms; }
 
 extern "C" void larp_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
     D3D12MA::Budget own = {};

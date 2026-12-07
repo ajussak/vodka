@@ -55,7 +55,7 @@ unsafe extern "C" {
         how: *mut u32,
         saved: *mut u64,
     ) -> HRESULT;
-    fn larp_d3d12ma_keep_empty(keep: i32);
+    fn larp_d3d12ma_keep_empty(ms: u64);
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64, pools: *mut [u64; 2]);
     // LarpCity PR #5691: heap compaction.
@@ -161,15 +161,12 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
             };
             match made {
                 Ok(allocator) => {
-                    // LARP_TEXHEAP_KEEP=1 (default under Wine): heaps that become empty stay,
-                    // so a stale read of a texture gone from one reads memory that is still the
-                    // runtime's, as on the console (#1365: a freed 64 MB heap read 4.6 s on).
-                    let keep = std::env::var("LARP_TEXHEAP_KEEP")
-                        .map(|v| v != "0")
-                        .unwrap_or_else(|_| crate::host::on_wine());
-                    // SAFETY: sets a flag the allocator reads under its own lock.
-                    unsafe { larp_d3d12ma_keep_empty(keep.into()) };
-                    tracing::info!(keep, "placed textures: empty heaps kept (LARP_TEXHEAP_KEEP)");
+                    let keep = keep_empty_secs(std::env::var("LARP_TEXHEAP_KEEP").ok().as_deref(), crate::host::on_wine());
+                    // SAFETY: sets a value the allocator reads under its own lock.
+                    unsafe { larp_d3d12ma_keep_empty(keep * 1000) };
+                    if keep > 0 {
+                        tracing::info!(secs = keep, "placed textures: a heap that becomes empty goes back to the device after this long");
+                    }
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's size-segregated pools \
                          (top block {} MiB)",
@@ -184,6 +181,24 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
             }
         })
         .as_ref()
+}
+
+/// How long, in seconds, a heap that becomes empty stays for later textures before it goes back
+/// to the device: `LARP_TEXHEAP_KEEP` (a number of seconds, `0` at once), else 120 under Wine
+/// and 0 elsewhere.
+///
+/// The title reads textures it has let go of (#1365): harmless while their heap is there, a GPU
+/// page fault once it has gone back (a 64 MB heap read 4.6 s after; another report, a texture
+/// destroyed 101 s before). Keeping every empty heap for good stopped the faults but held the
+/// card's memory at its height, and streaming starved.
+const KEEP_EMPTY_SECS_WINE: u64 = 120;
+
+fn keep_empty_secs(asked: Option<&str>, on_wine: bool) -> u64 {
+    match asked.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(secs) => secs.min(3600),
+        None if on_wine => KEEP_EMPTY_SECS_WINE,
+        None => 0,
+    }
 }
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
@@ -600,5 +615,19 @@ mod tests {
         assert_eq!(select_block_size(Some("auto"), None), BLOCK);
         assert_eq!(select_block_size(Some("7"), small), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::{KEEP_EMPTY_SECS_WINE, keep_empty_secs};
+
+    #[test]
+    fn empty_heaps_are_kept_a_while_under_wine_only_unless_asked() {
+        assert_eq!(keep_empty_secs(None, false), 0);
+        assert_eq!(keep_empty_secs(None, true), KEEP_EMPTY_SECS_WINE);
+        assert_eq!(keep_empty_secs(Some("0"), true), 0);
+        assert_eq!(keep_empty_secs(Some("30"), false), 30);
+        assert_eq!(keep_empty_secs(Some("nope"), true), KEEP_EMPTY_SECS_WINE);
     }
 }
