@@ -8712,6 +8712,11 @@ HRESULT BlockVector::Allocate(
     return hr;
 }
 
+// larp: when set, a heap that becomes empty is kept for later textures instead of being given
+// back to the device (shim.cpp `larp_d3d12ma_keep_empty`).
+extern "C" int larp_d3d12ma_keep_empty_blocks;
+int larp_d3d12ma_keep_empty_blocks = 0;
+
 void BlockVector::Free(Allocation* hAllocation)
 {
     NormalBlock* pBlockToDelete = NULL;
@@ -8738,7 +8743,7 @@ void BlockVector::Free(Allocation* hAllocation)
         if (pBlock->m_pMetadata->IsEmpty())
         {
             // Already has empty Allocation. We don't want to have two, so delete this one.
-            if ((m_HasEmptyBlock || budgetExceeded) &&
+            if (!larp_d3d12ma_keep_empty_blocks && (m_HasEmptyBlock || budgetExceeded) &&
                 blockCount > m_MinBlockCount)
             {
                 pBlockToDelete = pBlock;
@@ -8752,7 +8757,7 @@ void BlockVector::Free(Allocation* hAllocation)
         }
         // pBlock didn't become empty, but we have another empty block - find and free that one.
         // (This is optional, heuristics.)
-        else if (m_HasEmptyBlock && blockCount > m_MinBlockCount)
+        else if (!larp_d3d12ma_keep_empty_blocks && m_HasEmptyBlock && blockCount > m_MinBlockCount)
         {
             NormalBlock* pLastBlock = m_Blocks.back();
             if (pLastBlock->m_pMetadata->IsEmpty())

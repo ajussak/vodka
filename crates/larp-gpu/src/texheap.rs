@@ -55,6 +55,7 @@ unsafe extern "C" {
         how: *mut u32,
         saved: *mut u64,
     ) -> HRESULT;
+    fn larp_d3d12ma_keep_empty(keep: i32);
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64, pools: *mut [u64; 2]);
     // LarpCity PR #5691: heap compaction.
@@ -160,6 +161,15 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
             };
             match made {
                 Ok(allocator) => {
+                    // LARP_TEXHEAP_KEEP=1 (default under Wine): heaps that become empty stay,
+                    // so a stale read of a texture gone from one reads memory that is still the
+                    // runtime's, as on the console (#1365: a freed 64 MB heap read 4.6 s on).
+                    let keep = std::env::var("LARP_TEXHEAP_KEEP")
+                        .map(|v| v != "0")
+                        .unwrap_or_else(|_| crate::host::on_wine());
+                    // SAFETY: sets a flag the allocator reads under its own lock.
+                    unsafe { larp_d3d12ma_keep_empty(keep.into()) };
+                    tracing::info!(keep, "placed textures: empty heaps kept (LARP_TEXHEAP_KEEP)");
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's size-segregated pools \
                          (top block {} MiB)",
