@@ -12,8 +12,9 @@
 # The profile ~/.config/vodka/play-linux.env (LARP_PLAY_PROFILE names another) holds what belongs to this
 # machine, as lines NAME=value read and never run; the environment wins over it:
 #   LARP_GAME_EXE   the title's game_scarlett_master.exe (when none is given on the command line)
-#   LARP_PROTON     the Wine folder (holding files/bin/wine); else mandy's LEONIDA_PROTON
-#   LARP_VKD3D      the folder with VKD3D-Proton's d3d12.dll and d3d12core.dll; else mandy's LEONIDA_VKD3D, else the
+#   LARP_PROTON     the Wine folder (holding files/bin/wine); else vodka's own build,
+#                   ~/.local/share/vodka/wine-builds/wine-11.23-vodka (scripts/linux-wine/README.md)
+#   LARP_VKD3D      the folder with VKD3D-Proton's d3d12.dll and d3d12core.dll; else the
 #                   Wine folder's lib/wine/vkd3d-proton
 #   LARP_CONSOLE    series-x (the default) or series-s; --series-s on the command line wins
 #   LARP_CARD_BUDGET  MB of the card's memory larp goes by (--card-budget), below what Wine reports: the desktop
@@ -24,7 +25,6 @@
 #   LARP_FSR_PATH   the folder with amd_fidelityfx_loader_dx12.dll, as a DOS path (Z:\...): passed as it is
 #   LARP_DLSS_PATH  the folder with nvngx_dlss.dll (Unix path); else mandy's d3d12/nvidia-sdk/DLSS
 #   any LARP_*, VKD3D_*, DXVK_*, __GL_* setting of the runtime or the libraries
-# mandy's profile is ~/.config/leonida/play-linux.env; only LEONIDA_PROTON and LEONIDA_VKD3D are taken from it.
 #
 # The card's limits under Wine and VKD3D-Proton: ~/Code/GTA/gimzzy-larp-linux/docs/linux-gpu.md (gimzzy's own fixes there
 # are not in homie's code).
@@ -93,7 +93,6 @@ read_profile() {  # read_profile FILE [NAME...]: exports each line's NAME not se
 }
 profile=${LARP_PLAY_PROFILE:-$config/vodka/play-linux.env}
 read_profile "$profile"
-read_profile "$config/leonida/play-linux.env" LEONIDA_PROTON LEONIDA_VKD3D
 
 case ${console:-${LARP_CONSOLE:-}} in
     '' | series-x) console= ;;
@@ -109,11 +108,18 @@ game_exe=${1:-${LARP_GAME_EXE:-}}
 [ -f "$game_exe" ] || { echo "play-linux: no $game_exe" >&2; exit 1; }
 game_exe=$(cd "$(dirname "$game_exe")" && pwd)/$(basename "$game_exe")
 
-# --- The Wine: --wine, else LARP_PROTON, else mandy's LEONIDA_PROTON. Run by its path, so its own wineserver starts.
-wine_dir=${wine_dir:-${LARP_PROTON:-${LEONIDA_PROTON:-}}}
-[ -n "$wine_dir" ] || { echo "play-linux: no Wine folder: --wine DIR or LARP_PROTON= in $profile" >&2; exit 2; }
+# --- The Wine: --wine, else LARP_PROTON, else vodka's own build (scripts/linux-wine: WineHQ 11.23 with the patches of
+# scripts/linux-wine/wine-11.23/series, VKD3D-Proton 55efc53, DXVK's dxgi and dxvk-nvapi). Run by its path, so its own
+# wineserver starts.
+wine_dir=${wine_dir:-${LARP_PROTON:-${LARP_WINE_BUILDS:-${XDG_DATA_HOME:-$HOME/.local/share}/vodka/wine-builds}/wine-11.23-vodka}}
 files=$wine_dir/files
-[ -x "$files/bin/wine" ] || { echo "play-linux: $wine_dir has no files/bin/wine" >&2; exit 1; }
+[ -x "$files/bin/wine" ] || {
+    echo "play-linux: $wine_dir has no files/bin/wine. Build vodka's Wine (scripts/linux-wine/README.md):" >&2
+    echo "  scripts/linux-wine/build-wine.sh vodka && scripts/linux-wine/build-vkd3d-proton.sh $wine_dir" >&2
+    echo "  python -I scripts/linux-wine/fetch_dxgi_nvapi.py $wine_dir" >&2
+    echo "or name another with --wine DIR or LARP_PROTON= in $profile" >&2
+    exit 1
+}
 wine=$files/bin/wine
 wineserver=$files/bin/wineserver
 export WINEPREFIX=${LARP_WINEPREFIX:-$data/prefix-$(basename "$wine_dir")}
@@ -123,7 +129,7 @@ sys32=$WINEPREFIX/drive_c/windows/system32
 # --- What runs in it.
 runtime=${LARP_RUNTIME:-$repo/target/x86_64-pc-windows-msvc/release/vodka.exe}
 [ -f "$runtime" ] || { echo "play-linux: no $runtime: scripts/build-linux.sh builds it" >&2; exit 1; }
-vkd3d=${LARP_VKD3D:-${LEONIDA_VKD3D:-$files/lib/wine/vkd3d-proton/x86_64-windows}}
+vkd3d=${LARP_VKD3D:-$files/lib/wine/vkd3d-proton/x86_64-windows}
 for dll in d3d12.dll d3d12core.dll; do
     [ -f "$vkd3d/$dll" ] || { echo "play-linux: no $vkd3d/$dll (VKD3D-Proton)" >&2; exit 1; }
 done

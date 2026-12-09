@@ -1,0 +1,5 @@
+# Applied in this order to wine-11.23 by build-wine.sh vodka.
+# No patch of the server: 11.23's keeps the views of a process in a tree already.
+ntdll-virtual-locks.patch
+wineboot-winedbg-quiet.patch
+ntdll-cheaper-yield.patch
