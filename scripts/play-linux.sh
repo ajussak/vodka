@@ -282,6 +282,56 @@ mkdir -p "$logs"
 ls -1t "$logs"/play-*.log 2>/dev/null | tail -n +10 | while read -r old; do rm -f -- "$old"; done
 log=$logs/play-$(date +%Y%m%d-%H%M%S).log
 echo "larp: ${console:-series-x} under $("$wine" --version 2>/dev/null) with VKD3D-Proton ($vkd3d_source)"
+
+# --- LARP_NV_AFTERMATH=1: NVIDIA Aftermath for this run (vkd3d-proton's docs/aftermath.md), to name the shader and the
+# resource of a GPU fault. Needs Nsight Graphics for Linux unpacked in ~/nvidia (LARP_NSIGHT names its folder). The
+# driver's global mode (~/.nvidia-aftermath-rc: debug information and resource tracking; shader error reporting only
+# with LARP_NV_AFTERMATH_SHADER_ERRORS=1, as it stops the card at reads it otherwise lets pass) and the crash-dump
+# monitor last for the run only. The driver compiles every shader again with debug information: a first run is slow.
+# Everything goes to logs/aftermath-<date>/: dumps/ (.nv-gpudmp), debuginfo/ (the driver's .nvdbg and vkd3d's SPIR-V),
+# dxil/ (vodka's <hash>.<stage>.dxil, to map a faulting shader to vodka's hash), monitor.log. Read a dump with
+# nv-aftermath-format -j -D debuginfo -B debuginfo dumps/*.nv-gpudmp.
+aftermath=
+if [ "${LARP_NV_AFTERMATH:-0}" = 1 ]; then
+    nsight=${LARP_NSIGHT:-$(ls -d "$HOME"/nvidia/NVIDIA-Nsight-Graphics-* 2>/dev/null | sort -V | tail -n 1)}
+    nsbin=$nsight/host/linux-desktop-nomad-x64
+    if [ "$nvidia" != 1 ]; then
+        echo "play-linux: LARP_NV_AFTERMATH=1 but no NVIDIA driver; left off" >&2
+    elif [ ! -x "$nsbin/nv-aftermath-monitor" ]; then
+        echo "play-linux: LARP_NV_AFTERMATH=1 but no Nsight Graphics in ${nsight:-~/nvidia}; left off" >&2
+    elif pgrep -f nv-aftermath-monitor >/dev/null 2>&1; then
+        echo "play-linux: an Aftermath monitor is already running; this run uses it" >&2
+    else
+        aftermath=$logs/aftermath-$(date +%Y%m%d-%H%M%S)
+        mkdir -p "$aftermath/dumps" "$aftermath/debuginfo" "$aftermath/dxil"
+        "$nsbin/nv-aftermath-control" --mode Global --debuginfo 1 --resource-tracking 1 \
+            --shader-error-reporting "${LARP_NV_AFTERMATH_SHADER_ERRORS:-0}" --callstacks 0 > "$aftermath/control.log" 2>&1
+        "$nsbin/nv-aftermath-monitor" --crashdump-dir "$aftermath/dumps" --debuginfo-dir "$aftermath/debuginfo" \
+            > "$aftermath/monitor.log" 2>&1 &
+        aftermath_end() {
+            # The monitor writes the dump after the process is gone: wait for it (2 minutes at most) to stop growing.
+            if [ "${status:-0}" != 0 ]; then
+                echo "larp: Aftermath: waiting for the crash dump..."
+                i=0
+                while [ $i -lt 120 ] && [ -z "$(ls "$aftermath/dumps" 2>/dev/null)" ]; do sleep 1; i=$((i + 1)); done
+                dump=$(ls "$aftermath/dumps"/*.nv-gpudmp 2>/dev/null | head -n 1)
+                if [ -n "$dump" ]; then
+                    size=-1
+                    while [ "$(stat -c %s "$dump")" != "$size" ]; do size=$(stat -c %s "$dump"); sleep 3; done
+                fi
+            fi
+            rm -f "$HOME/.nvidia-aftermath-rc"
+            pkill -f -- "--crashdump-dir $aftermath/dumps" 2>/dev/null || true
+            pkill -f -- "$nsbin/CrashReporter" 2>/dev/null || true
+            echo "larp: Aftermath: $aftermath ($(ls "$aftermath/dumps" 2>/dev/null | wc -l) dump(s))"
+        }
+        trap aftermath_end EXIT
+        export VKD3D_SHADER_DUMP_PATH="$aftermath/debuginfo"
+        export LARP_SHADER_SAVE="$(winpath "$aftermath/dxil")"
+        sleep 2
+        echo "larp: Aftermath on (global mode, debug information, resource tracking): $aftermath"
+    fi
+fi
 echo "larp: saves in $data_unix, log $log"
 started=$(date '+%Y-%m-%d %H:%M:%S')
 {
@@ -304,6 +354,7 @@ if [ "$status" != 0 ] || [ -n "$xids" ] || strip | grep -a -q -E 'unhandled exce
         echo "larp crash report: run started $started, ended $(date '+%Y-%m-%d %H:%M:%S'), exit status $status"
         echo "log: $log"
         echo "LARP_DIAG=${LARP_DIAG:-off} (LARP_DIAG=fault names a GPU fault's culprit)"
+        echo "Aftermath: ${aftermath:-off} (its dumps are written after this report; LARP_NV_AFTERMATH=1 turns it on)"
         echo
         echo "== settings in the environment"
         env | grep -E '^(LARP|VKD3D|DXVK)_' | sort
