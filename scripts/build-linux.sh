@@ -38,6 +38,10 @@ export PATH=$HOME/.cargo/bin:$PATH
 # cargo-xwin's cached clang-cl link goes stale when the distribution replaces clang (mandy's linux_d3d12.md).
 link=${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin/clang-cl
 if [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
+# Windows headers are case-insensitive, the xwin SDK splat on Linux is not: alias the spellings vendored code uses
+# (third-party/opus-1.5.2/silk/x86/NSQ_del_dec_avx2.c includes <Intsafe.h>, the SDK ships intsafe.h).
+shared=${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin/xwin/sdk/include/shared
+if [ -f "$shared/intsafe.h" ] && [ ! -e "$shared/Intsafe.h" ]; then ln -s intsafe.h "$shared/Intsafe.h"; fi
 
 toolchain=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$repo/rust-toolchain.toml")
 cd "$repo"
